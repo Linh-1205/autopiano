@@ -10,15 +10,23 @@
      Khi nhập, mỗi token được kiểm tra lại rồi dựng ra dòng sheet chuẩn. Dòng lạ => bỏ cả bài,
      nên gói bị sửa tay cũng không thể chèn thêm lệnh nào vào file bài hát.
 
+     Có 2 loại gói: "ML1" = piano thường (61 phím), "MB1" = Build a Boat (chỉ 25 phím chữ thường q..n, không giữ/lực/pedal).
+     Hai loại lưu ở 2 thư mục riêng nên bài Build a Boat không bao giờ lẫn với bài piano thường.
+
      API: encodeSheet, buildPack, parsePack, install, run ]]
 
 local M = {}
 
-local VERSION = "ML1"
-local DEFAULT_DIR = "AUTOPIANO_CUSTOM_SONGS"
+local TAGS = { piano = "ML1", boat = "MB1" }
+local MODES = { ML1 = "piano", MB1 = "boat" }
+M.DIRS = { piano = "AUTOPIANO_CUSTOM_SONGS", boat = "AUTOPIANO_BOAT_SONGS" }
 -- phím hợp lệ: chữ, số và !@#$%^&*()  (không có dấu nháy, dấu ; , | nên không thể phá định dạng)
 local CLOSE = "]" .. "==" .. "]" -- viết tách để file này không tự chứa chuỗi đóng
 local KEY_OK = "^[%w!@#%$%%%^&%*%(%)]+$"
+local BOAT_KEY_OK = "^[qwertyuiopasdfghjklzxcvbn]+$" -- đúng 25 phím F#2..F#4: q w e r t y u i o p a s d f g h j k l z x c v b n
+local function keyOk(mode, keys)
+    return type(keys) == "string" and keys:match(mode == "boat" and BOAT_KEY_OK or KEY_OK) ~= nil
+end
 
 local function notify(kind, msg)
     local n = _G.AP_Notif
@@ -65,7 +73,9 @@ end
 -- Sheet -> body (kiểm tra từng dòng)
 -- trả về: body, bpmHeader, catHeader   hoặc   nil, lý do
 ----------------------------------------------------------------------
-function M.encodeSheet(text)
+function M.encodeSheet(text, mode)
+    mode = mode or "piano"
+    local boat = (mode == "boat")
     local bpm, cats, ops = nil, nil, {}
     for raw in tostring(text):gmatch("[^\r\n]+") do
         local line = trim(raw)
@@ -82,21 +92,22 @@ function M.encodeSheet(text)
             local r = line:match("^rest%(([%d%.]+),%s*bpm%)$")
             local v = line:match("^adjustVelocity%(([%d%.]+)%)$")
             if keys then
-                if not keys:match(KEY_OK) then return nil, "bad keys" end
+                if not keyOk(mode, keys) then return nil, boat and "boat keys must be lowercase q..n" or "bad keys" end
                 ops[#ops + 1] = "k" .. keys
             elseif k2 then
-                if not k2:match(KEY_OK) or not num(beats) then return nil, "bad keypress" end
+                if boat then return nil, "held notes are not supported in Build a Boat" end
+                if not keyOk(mode, k2) or not num(beats) then return nil, "bad keypress" end
                 ops[#ops + 1] = "h" .. k2 .. "," .. beats
             elseif r then
                 if not num(r) then return nil, "bad rest" end
                 ops[#ops + 1] = "r" .. r
             elseif v then
+                if boat then return nil, "velocity is not supported in Build a Boat" end
                 if not num(v) then return nil, "bad velocity" end
                 ops[#ops + 1] = "v" .. v
-            elseif line == "pedalDown()" then
-                ops[#ops + 1] = "d"
-            elseif line == "pedalUp()" then
-                ops[#ops + 1] = "u"
+            elseif line == "pedalDown()" or line == "pedalUp()" then
+                if boat then return nil, "pedal is not supported in Build a Boat" end
+                ops[#ops + 1] = (line == "pedalDown()") and "d" or "u"
             elseif line == "finishedSong()" then
                 -- tự thêm lại khi giải nén
             else
@@ -109,26 +120,28 @@ function M.encodeSheet(text)
 end
 
 -- body -> danh sách dòng sheet chuẩn (kiểm tra lại từng token)
-local function decodeBody(body)
+local function decodeBody(body, mode)
+    mode = mode or "piano"
+    local boat = (mode == "boat")
     local lines = {}
     for op in tostring(body):gmatch("[^;]+") do
         local t, arg = op:sub(1, 1), op:sub(2)
         if t == "k" then
-            if not arg:match(KEY_OK) then return nil, "bad data" end
+            if not keyOk(mode, arg) then return nil, "bad data" end
             lines[#lines + 1] = 'keypress("' .. arg .. '", x, bpm)'
-        elseif t == "h" then
+        elseif t == "h" and not boat then
             local keys, beats = arg:match("^([^,]+),([%d%.]+)$")
-            if not keys or not keys:match(KEY_OK) or not num(beats) then return nil, "bad data" end
+            if not keys or not keyOk(mode, keys) or not num(beats) then return nil, "bad data" end
             lines[#lines + 1] = 'keypress("' .. keys .. '", ' .. beats .. ", bpm)"
         elseif t == "r" then
             if not num(arg) then return nil, "bad data" end
             lines[#lines + 1] = "rest(" .. arg .. ", bpm)"
-        elseif t == "v" then
+        elseif t == "v" and not boat then
             if not num(arg) then return nil, "bad data" end
             lines[#lines + 1] = "adjustVelocity(" .. arg .. ")"
-        elseif t == "d" and arg == "" then
+        elseif t == "d" and arg == "" and not boat then
             lines[#lines + 1] = "pedalDown()"
-        elseif t == "u" and arg == "" then
+        elseif t == "u" and arg == "" and not boat then
             lines[#lines + 1] = "pedalUp()"
         else
             return nil, "bad data"
@@ -144,15 +157,16 @@ end
 --   songs = { { name=, bpm=, cats=(bảng hoặc chuỗi), text=nội dung file bài }, ... }
 --   trả về: script, số bài, danh sách bài bị bỏ { {name=, why=}, ... }
 ----------------------------------------------------------------------
-function M.buildPack(songs)
+function M.buildPack(songs, mode)
+    mode = (mode == "boat") and "boat" or "piano"
     local src = _G.__AP_PACK_SRC
     if type(src) ~= "string" or src:find(CLOSE, 1, true) then
         return nil, 0, {}, "pack library source missing"
     end
-    local out, skipped, count = { VERSION }, {}, 0
+    local out, skipped, count = { TAGS[mode] }, {}, 0
     for _, s in ipairs(songs) do
         local name = sanitizeName(s.name)
-        local body, hb, hc = M.encodeSheet(s.text)
+        local body, hb, hc = M.encodeSheet(s.text, mode)
         if name ~= "" and body then
             local bpm = hb or tostring(s.bpm or ""):match("^%d+") or "120"
             local cats = sanitizeCats(type(s.cats) == "table" and table.concat(s.cats, ",") or (s.cats or hc or ""))
@@ -164,9 +178,9 @@ function M.buildPack(songs)
             skipped[#skipped + 1] = { name = tostring(s.name), why = name == "" and "bad name" or tostring(hb) }
         end
     end
-    local script = "--[[ Melochi4Luna song pack (" .. count .. " song" .. (count == 1 and "" or "s") .. ")\n"
+    local script = "--[[ Melochi4Luna " .. (mode == "boat" and "Build a Boat " or "") .. "song pack (" .. count .. " song" .. (count == 1 and "" or "s") .. ")\n"
         .. "     Safest: paste this whole text into Import inside Melochi4Luna. It only reads the data, nothing is executed.\n"
-        .. "     Or run it directly (loadstring / executor): it only writes song files into " .. DEFAULT_DIR .. ". ]]\n"
+        .. "     Or run it directly (loadstring / executor): it only writes song files into " .. M.DIRS[mode] .. ". ]]\n"
         .. "local PACK = [==[\n" .. table.concat(out, "\n") .. "\n" .. CLOSE .. "\n"
         .. "local LIB = [==[\n" .. src .. "\n" .. CLOSE .. "\n"
         .. "local lib = loadstring(LIB)()\n"
@@ -182,7 +196,8 @@ function M.parsePack(text)
     text = tostring(text or "")
     local data = text:match("local PACK = %[==%[\r?\n(.-)\r?\n%]==%]") or text
     data = data:gsub("^%s+", "")
-    if data:sub(1, #VERSION) ~= VERSION then return nil, "not a song pack" end
+    local mode = MODES[data:sub(1, 3)]
+    if not mode then return nil, "not a song pack" end
     local lines = {}
     for line in data:gmatch("[^\r\n]+") do lines[#lines + 1] = line end
     local songs, i = {}, 2
@@ -192,13 +207,14 @@ function M.parsePack(text)
         if not name or not body then return nil, "damaged pack (line " .. i .. ")" end
         i = i + 2
         local clean = sanitizeName(name)
-        local sheet, err = decodeBody(body)
+        local sheet, err = decodeBody(body, mode)
         if not sheet then return nil, err end
         if clean ~= "" then
             songs[#songs + 1] = { name = clean, bpm = (bpm ~= "" and bpm) or "120", cats = sanitizeCats(cats), sheet = sheet }
         end
     end
     if #songs == 0 then return nil, "pack has no songs" end
+    songs.mode = mode -- "piano" hoặc "boat": quyết định thư mục khi nhập
     return songs
 end
 
@@ -207,7 +223,7 @@ end
 -- trả về: số bài đã thêm   hoặc   nil, lý do
 ----------------------------------------------------------------------
 function M.install(songs, dir)
-    dir = dir or DEFAULT_DIR
+    dir = dir or M.DIRS[songs.mode or "piano"]
     if type(writefile) ~= "function" or type(makefolder) ~= "function" or type(isfolder) ~= "function"
         or type(isfile) ~= "function" then
         return nil, "Executor has no file system support"
@@ -257,7 +273,7 @@ function M.run(text)
         notify("Error", tostring(ierr))
         return
     end
-    notify("Success", "Imported " .. added .. " song(s)")
+    notify("Success", "Imported " .. added .. " " .. (songs.mode == "boat" and "Build a Boat " or "") .. "song(s)")
     if _G.AP_RefreshSongs then pcall(_G.AP_RefreshSongs) end
 end
 

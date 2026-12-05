@@ -4,7 +4,10 @@
      - BPM: tự đọc từ dòng "--BPM:xxx" ở đầu sheet (web MIDI -> Lua tự ghi dòng này), không cần nhập tay.
      Mục lưu trong _categories.txt (dòng "name|cat1,cat2") và header --CAT: trong file. ]]
 
-local DIR = "AUTOPIANO_CUSTOM_SONGS"
+-- Mở từ tab nào của auto.lua: "piano" (mặc định) hoặc "boat" (Build a Boat, thư mục riêng, chỉ 25 phím q..n)
+local MODE = (_G.AP_ADD_MODE == "boat") and "boat" or "piano"
+_G.AP_ADD_MODE = nil
+local DIR = (MODE == "boat") and "AUTOPIANO_BOAT_SONGS" or "AUTOPIANO_CUSTOM_SONGS"
 local CoreGui = game:GetService("CoreGui")
 local Players = game:GetService("Players")
 
@@ -44,6 +47,25 @@ local function cleanSongName(name)
         while #s > 0 and not utf8.len(s) and n < 4 do s = s:sub(1, -2); n = n + 1 end -- cắt dở 1 ký tự
     end
     return trim(s)
+end
+
+-- Build a Boat: sheet chỉ gồm keypress("<q..n>", x, bpm), rest(n, bpm), finishedSong() (không chữ hoa / ký tự đặc biệt / giữ phím / lực / pedal)
+local function boatCheck(script)
+    for raw in tostring(script):gmatch("[^\r\n]+") do
+        local line = trim(raw)
+        if line ~= "" and line:sub(1, 2) ~= "--" and line ~= "finishedSong()" then
+            local keys = line:match('^keypress%("([^"]*)",%s*x,%s*bpm%)$')
+            local rest = line:match("^rest%(([%d%.]+),%s*bpm%)$")
+            if keys then
+                if not keys:match("^[qwertyuiopasdfghjklzxcvbn]+$") then
+                    return false, "Build a Boat only uses the keys q w e r t y u i o p a s d f g h j k l z x c v b n"
+                end
+            elseif not rest then
+                return false, "Build a Boat sheets only support plain taps and rests: " .. line:sub(1, 40)
+            end
+        end
+    end
+    return true
 end
 
 -- viền kính: sáng ở góc trên-trái, mờ dần ở giữa, hồng nhạt ở góc dưới-phải
@@ -99,7 +121,7 @@ corner(veil, 18)
 
 new("TextLabel", {
     BackgroundTransparency = 1, Position = UDim2.new(0, 16, 0, 6), Size = UDim2.new(1, -96, 0, 30),
-    Text = 'Add <font color="rgb(201,112,141)"><i>Song</i></font>', RichText = true,
+    Text = (MODE == "boat") and 'Add <font color="rgb(201,112,141)"><i>Boat Song</i></font>' or 'Add <font color="rgb(201,112,141)"><i>Song</i></font>', RichText = true,
     Font = Enum.Font.Garamond, TextSize = 28, TextColor3 = C.text,
     TextXAlignment = Enum.TextXAlignment.Left,
 }, main)
@@ -248,6 +270,10 @@ saveBtn.Activated:Connect(function()
     local script = scriptBox.Text
     if name == "" then notify("Error", "Enter a song name") return end
     if #script <= 10 then notify("Error", "Paste the sheet script first") return end
+    if MODE == "boat" then
+        local okb, why = boatCheck(script)
+        if not okb then notify("Error", why) return end
+    end
 
     -- mục = các chip đang bật (theo thứ tự hiển thị) + mục gõ thêm
     local cats, seen = {}, {}
@@ -352,6 +378,11 @@ local function parsedPack()
     if not PackLib then notify("Error", "Pack library unavailable (reload auto.lua)") return nil end
     local list, err = PackLib.parsePack(packBox.Text)
     if not list then notify("Error", "Invalid pack: " .. tostring(err)) return nil end
+    if list.mode ~= MODE then
+        notify("Error", (list.mode == "boat") and "This is a Build a Boat pack: open Add Song from the Build a Boat tab"
+            or "This is a normal piano pack: open Add Song from the Piano tab")
+        return nil
+    end
     return list
 end
 
@@ -361,7 +392,10 @@ packBox:GetPropertyChangedSignal("Text"):Connect(function()
         return
     end
     local list, err = PackLib.parsePack(packBox.Text)
-    if list then
+    if list and list.mode ~= MODE then
+        packInfo.Text, packInfo.TextColor3 = (list.mode == "boat") and "Build a Boat pack: use Add Song on the Build a Boat tab"
+            or "Piano pack: use Add Song on the Piano tab", C.muted
+    elseif list then
         packInfo.Text, packInfo.TextColor3 = #list .. " song(s) detected", C.accent
     else
         packInfo.Text, packInfo.TextColor3 = "Not a valid pack: " .. tostring(err), C.muted
@@ -543,6 +577,10 @@ eAdd.Activated:Connect(function()
     local script = e.text
     if name == "" then notify("Error", "Enter a song name") return end
     if #script <= 10 then notify("Error", "The sheet is empty") return end
+    if MODE == "boat" then
+        local okb, why = boatCheck(script)
+        if not okb then notify("Error", why) return end
+    end
 
     local cats, seen = {}, {}
     for _, c in ipairs(categories) do
