@@ -100,6 +100,11 @@ for c in ("abcdefghijklmnopqrstuvwxyz"):gmatch(".") do
     keyMap[c:upper()] = { KC[c:upper()], true } -- chữ hoa = Shift + phím
 end
 keyMap[" "] = { KC.Space, false }
+-- Sky: 15 phím có dấu câu (; , . /) không dùng Shift
+keyMap[";"] = { KC.Semicolon, false }
+keyMap[","] = { KC.Comma, false }
+keyMap["."] = { KC.Period, false }
+keyMap["/"] = { KC.Slash, false }
 
 local function parseKeys(keys)
     keys = tostring(keys or "")

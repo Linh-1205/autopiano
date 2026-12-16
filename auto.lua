@@ -13,7 +13,8 @@ local LEGACY_DIR = "TALENTLESS_CUSTOM_SONGS"
 local HIDDEN_FILE = CUSTOM_DIR .. "/_hidden.txt" -- bài có sẵn đã xoá (ẩn)
 local EXTRA_FILE = CUSTOM_DIR .. "/_extra_cats.txt" -- mục tạo bằng nút +
 local BOAT_DIR = "AUTOPIANO_BOAT_SONGS" -- tab Build a Boat: bài riêng, không lẫn với bài piano thường
-local BOAT_EXTRA_FILE = BOAT_DIR .. "/_extra_cats.txt"
+local SKY_DIR = "AUTOPIANO_SKY_SONGS" -- tab Sky: bài riêng (15 phím), không lẫn với piano / Boat
+local MODE_DIRS = { boat = BOAT_DIR, sky = SKY_DIR }
 local ASSET_DIR = "AUTOPIANO_ASSETS" -- ảnh nền được tải 1 lần rồi lưu ở đây
 -- Thử lần lượt: bản 1600x900 nhẹ (upload wallpaper.jpg cạnh auto.lua) -> ảnh gốc 4K
 local WALLPAPER_URLS = {
@@ -154,6 +155,11 @@ for c in ("abcdefghijklmnopqrstuvwxyz"):gmatch(".") do
     keyMap[c:upper()] = { KC[c:upper()], true } -- chữ hoa = Shift + phím
 end
 keyMap[" "] = { KC.Space, false }
+-- Sky: 15 phím có dấu câu (; , . /) không dùng Shift
+keyMap[";"] = { KC.Semicolon, false }
+keyMap[","] = { KC.Comma, false }
+keyMap["."] = { KC.Period, false }
+keyMap["/"] = { KC.Slash, false }
 
 local function parseKeys(keys)
     keys = tostring(keys or "")
@@ -829,22 +835,51 @@ _G.__AP_PACK_SRC = [=[
      Khi nhập, mỗi token được kiểm tra lại rồi dựng ra dòng sheet chuẩn. Dòng lạ => bỏ cả bài,
      nên gói bị sửa tay cũng không thể chèn thêm lệnh nào vào file bài hát.
 
-     Có 2 loại gói: "ML1" = piano thường (61 phím), "MB1" = Build a Boat (chỉ 25 phím chữ thường q..n, không giữ/lực/pedal).
-     Hai loại lưu ở 2 thư mục riêng nên bài Build a Boat không bao giờ lẫn với bài piano thường.
+     Có 3 loại gói: "ML1" = piano thường (61 phím), "MB1" = Build a Boat (25 phím chữ thường q..n),
+     "MS1" = Sky (15 phím y u i o p h j k l ; n m , . /). Boat và Sky chỉ có bấm + nghỉ, không giữ/lực/pedal.
+     Mỗi loại lưu ở thư mục riêng nên bài Boat / Sky không bao giờ lẫn với bài piano thường.
 
      API: encodeSheet, buildPack, parsePack, install, run ]]
 
 local M = {}
 
-local TAGS = { piano = "ML1", boat = "MB1" }
-local MODES = { ML1 = "piano", MB1 = "boat" }
-M.DIRS = { piano = "AUTOPIANO_CUSTOM_SONGS", boat = "AUTOPIANO_BOAT_SONGS" }
+local TAGS = { piano = "ML1", boat = "MB1", sky = "MS1" }
+local MODES = { ML1 = "piano", MB1 = "boat", MS1 = "sky" }
+M.DIRS = { piano = "AUTOPIANO_CUSTOM_SONGS", boat = "AUTOPIANO_BOAT_SONGS", sky = "AUTOPIANO_SKY_SONGS" }
+local TITLES = { piano = "", boat = "Build a Boat ", sky = "Sky " }
+-- Sky: 15 phím (3 hàng x 5) từ thấp đến cao = C3..C5, chỉ nốt trắng. Trong gói, mỗi phím được ghi bằng chữ a..o
+-- (vị trí 1..15) vì ; và , là ký tự phân tách của gói. Khi nhập sẽ đổi lại đúng phím thật.
+local SKY_KEYS = "yuiophjkl;nm,./"
+local function skyToPack(keys)
+    local out = {}
+    for i = 1, #keys do
+        local at = SKY_KEYS:find(keys:sub(i, i), 1, true)
+        if not at then return nil end
+        out[#out + 1] = string.char(96 + at)
+    end
+    return table.concat(out)
+end
+local function skyFromPack(keys)
+    local out = {}
+    for i = 1, #keys do
+        local at = keys:byte(i) - 96
+        if at < 1 or at > 15 then return nil end
+        out[#out + 1] = SKY_KEYS:sub(at, at)
+    end
+    return table.concat(out)
+end
 -- phím hợp lệ: chữ, số và !@#$%^&*()  (không có dấu nháy, dấu ; , | nên không thể phá định dạng)
 local CLOSE = "]" .. "==" .. "]" -- viết tách để file này không tự chứa chuỗi đóng
 local KEY_OK = "^[%w!@#%$%%%^&%*%(%)]+$"
 local BOAT_KEY_OK = "^[qwertyuiopasdfghjklzxcvbn]+$" -- đúng 25 phím F#2..F#4: q w e r t y u i o p a s d f g h j k l z x c v b n
-local function keyOk(mode, keys)
-    return type(keys) == "string" and keys:match(mode == "boat" and BOAT_KEY_OK or KEY_OK) ~= nil
+local function keyOk(mode, keys)   -- phím trong GÓI (sky: chữ a..o)
+    if type(keys) ~= "string" then return false end
+    if mode == "sky" then return keys:match("^[a-o]+$") ~= nil end
+    return keys:match(mode == "boat" and BOAT_KEY_OK or KEY_OK) ~= nil
+end
+local function sheetKeyOk(mode, keys)   -- phím trong dòng keypress("...") của sheet
+    if mode == "sky" then return type(keys) == "string" and skyToPack(keys) ~= nil and #keys > 0 end
+    return keyOk(mode, keys)
 end
 
 local function notify(kind, msg)
@@ -894,7 +929,7 @@ end
 ----------------------------------------------------------------------
 function M.encodeSheet(text, mode)
     mode = mode or "piano"
-    local boat = (mode == "boat")
+    local boat = (mode ~= "piano")   -- chế độ giới hạn (Boat / Sky): chỉ bấm và nghỉ
     local bpm, cats, ops = nil, nil, {}
     for raw in tostring(text):gmatch("[^\r\n]+") do
         local line = trim(raw)
@@ -911,21 +946,21 @@ function M.encodeSheet(text, mode)
             local r = line:match("^rest%(([%d%.]+),%s*bpm%)$")
             local v = line:match("^adjustVelocity%(([%d%.]+)%)$")
             if keys then
-                if not keyOk(mode, keys) then return nil, boat and "boat keys must be lowercase q..n" or "bad keys" end
-                ops[#ops + 1] = "k" .. keys
+                if not sheetKeyOk(mode, keys) then return nil, boat and (TITLES[mode] .. "mode: key not allowed") or "bad keys" end
+                ops[#ops + 1] = "k" .. (mode == "sky" and skyToPack(keys) or keys)
             elseif k2 then
-                if boat then return nil, "held notes are not supported in Build a Boat" end
+                if boat then return nil, "held notes are not supported in " .. TITLES[mode] .. "mode" end
                 if not keyOk(mode, k2) or not num(beats) then return nil, "bad keypress" end
                 ops[#ops + 1] = "h" .. k2 .. "," .. beats
             elseif r then
                 if not num(r) then return nil, "bad rest" end
                 ops[#ops + 1] = "r" .. r
             elseif v then
-                if boat then return nil, "velocity is not supported in Build a Boat" end
+                if boat then return nil, "velocity is not supported in " .. TITLES[mode] .. "mode" end
                 if not num(v) then return nil, "bad velocity" end
                 ops[#ops + 1] = "v" .. v
             elseif line == "pedalDown()" or line == "pedalUp()" then
-                if boat then return nil, "pedal is not supported in Build a Boat" end
+                if boat then return nil, "pedal is not supported in " .. TITLES[mode] .. "mode" end
                 ops[#ops + 1] = (line == "pedalDown()") and "d" or "u"
             elseif line == "finishedSong()" then
                 -- tự thêm lại khi giải nén
@@ -941,13 +976,15 @@ end
 -- body -> danh sách dòng sheet chuẩn (kiểm tra lại từng token)
 local function decodeBody(body, mode)
     mode = mode or "piano"
-    local boat = (mode == "boat")
+    local boat = (mode ~= "piano")
     local lines = {}
     for op in tostring(body):gmatch("[^;]+") do
         local t, arg = op:sub(1, 1), op:sub(2)
         if t == "k" then
             if not keyOk(mode, arg) then return nil, "bad data" end
-            lines[#lines + 1] = 'keypress("' .. arg .. '", x, bpm)'
+            local real = (mode == "sky") and skyFromPack(arg) or arg
+            if not real then return nil, "bad data" end
+            lines[#lines + 1] = 'keypress("' .. real .. '", x, bpm)'
         elseif t == "h" and not boat then
             local keys, beats = arg:match("^([^,]+),([%d%.]+)$")
             if not keys or not keyOk(mode, keys) or not num(beats) then return nil, "bad data" end
@@ -977,7 +1014,7 @@ end
 --   trả về: script, số bài, danh sách bài bị bỏ { {name=, why=}, ... }
 ----------------------------------------------------------------------
 function M.buildPack(songs, mode)
-    mode = (mode == "boat") and "boat" or "piano"
+    mode = TAGS[mode] and mode or "piano"
     local src = _G.__AP_PACK_SRC
     if type(src) ~= "string" or src:find(CLOSE, 1, true) then
         return nil, 0, {}, "pack library source missing"
@@ -997,7 +1034,7 @@ function M.buildPack(songs, mode)
             skipped[#skipped + 1] = { name = tostring(s.name), why = name == "" and "bad name" or tostring(hb) }
         end
     end
-    local script = "--[[ Melochi4Luna " .. (mode == "boat" and "Build a Boat " or "") .. "song pack (" .. count .. " song" .. (count == 1 and "" or "s") .. ")\n"
+    local script = "--[[ Melochi4Luna " .. TITLES[mode] .. "song pack (" .. count .. " song" .. (count == 1 and "" or "s") .. ")\n"
         .. "     Safest: paste this whole text into Import inside Melochi4Luna. It only reads the data, nothing is executed.\n"
         .. "     Or run it directly (loadstring / executor): it only writes song files into " .. M.DIRS[mode] .. ". ]]\n"
         .. "local PACK = [==[\n" .. table.concat(out, "\n") .. "\n" .. CLOSE .. "\n"
@@ -1092,7 +1129,7 @@ function M.run(text)
         notify("Error", tostring(ierr))
         return
     end
-    notify("Success", "Imported " .. added .. " " .. (songs.mode == "boat" and "Build a Boat " or "") .. "song(s)")
+    notify("Success", "Imported " .. added .. " " .. TITLES[songs.mode or "piano"] .. "song(s)")
     if _G.AP_RefreshSongs then pcall(_G.AP_RefreshSongs) end
 end
 
@@ -1247,7 +1284,7 @@ local songs = {}
 local songisplaying = false
 local shuffleOn = false
 local selectedCat = "All"
-local boatMode = false -- false = tab Piano, true = tab Build a Boat
+local gameMode = "piano" -- tab đang mở: "piano" | "boat" (Build a Boat) | "sky"
 local alive = true
 local hidden = {} -- [url] = true: bài trong SONG_LIST bị xoá/ẩn
 
@@ -1302,8 +1339,8 @@ end
 
 local extraCats = {} -- [name] = true: mục tạo bằng nút +
 
-local function extraFile() return boatMode and BOAT_EXTRA_FILE or EXTRA_FILE end
-local function songDir() return boatMode and BOAT_DIR or CUSTOM_DIR end
+local function extraFile() return MODE_DIRS[gameMode] and (MODE_DIRS[gameMode] .. "/_extra_cats.txt") or EXTRA_FILE end
+local function songDir() return MODE_DIRS[gameMode] or CUSTOM_DIR end
 
 local function loadExtraCats()
     if type(isfile) == "function" and type(readfile) == "function" and isfile(extraFile()) then
@@ -1374,7 +1411,7 @@ local function loadCustomSongs(dirs)
                                 if not line:match("^%-%-") then break end
                             end
                             local tags = (#cats > 0) and cats or { "custom" }
-                            addSong({ name = name, url = name, path = path, custom = true, boat = boatMode or nil,
+                            addSong({ name = name, url = name, path = path, custom = true, boat = (gameMode ~= "piano") or nil,
                                 bpm = bpmHeader or "120", cat = tags })
                         end
                     end
@@ -1678,8 +1715,8 @@ local function rebuildAll()
         if s.button then s.button:Destroy() end
     end
     songs = {}
-    if boatMode then
-        loadCustomSongs({ BOAT_DIR }) -- tab Build a Boat: chỉ bài trong thư mục riêng
+    if MODE_DIRS[gameMode] then
+        loadCustomSongs({ MODE_DIRS[gameMode] }) -- tab Boat / Sky: chỉ bài trong thư mục riêng
     else
         loadBuiltinSongs()
         loadCustomSongs()
@@ -1819,28 +1856,29 @@ local function buildUI()
     end)
     UserInputService.InputEnded:Connect(function(i) if isPointer(i) then dragging = false end end)
 
-    -- tab: Piano (61 phím) / Build a Boat (25 phím q..n). Mỗi tab có danh sách bài + thư mục riêng.
-    local tabPiano = new("TextButton", {
-        Position = UDim2.new(0, 12, 0, 60), Size = UDim2.new(0.5, -15, 0, 28), Text = "Piano",
-        Font = FONT_MED, TextSize = 13,
-    }, main)
-    control(tabPiano, "rose", 10)
-    local tabBoat = new("TextButton", {
-        Position = UDim2.new(0.5, 3, 0, 60), Size = UDim2.new(0.5, -15, 0, 28), Text = "Build a Boat",
-        Font = FONT_MED, TextSize = 13,
-    }, main)
-    control(tabBoat, "soft", 10)
+    -- tab: Piano (61 phím) / Build a Boat (25 phím q..n) / Sky (15 phím). Mỗi tab có danh sách bài + thư mục riêng.
+    local TABS = { { "piano", "Piano" }, { "boat", "Build a Boat" }, { "sky", "Sky" } }
+    local tabBtns = {}
+    for i, t in ipairs(TABS) do
+        local b = new("TextButton", {
+            Position = UDim2.new((i - 1) / 3, i == 1 and 12 or (i == 2 and 6 or 0), 0, 60), Size = UDim2.new(1 / 3, -12, 0, 28),
+            Text = t[2], Font = FONT_MED, TextSize = 13,
+        }, main)
+        control(b, i == 1 and "rose" or "soft", 10)
+        tabBtns[t[1]] = b
+    end
     local function paintTabs()
-        for b, on in pairs({ [tabPiano] = not boatMode, [tabBoat] = boatMode }) do
+        for m, b in pairs(tabBtns) do
+            local on = (m == gameMode)
             b.BackgroundColor3 = on and C.rose or C.white
             b.BackgroundTransparency = on and 0.08 or 0.5
             b.TextColor3 = on and C.white or C.ink
         end
     end
-    local function setBoatMode(on)
-        on = on and true or false
-        if boatMode == on then return end
-        boatMode = on
+    local function setGameMode(m)
+        m = tabBtns[m] and m or "piano"
+        if gameMode == m then return end
+        gameMode = m
         extraCats = {}
         loadExtraCats()
         selectedCat = "All"
@@ -1849,9 +1887,8 @@ local function buildUI()
         paintTabs()
         rebuildAll()
     end
-    _G.AP_SetBoatMode = setBoatMode
-    tabPiano.Activated:Connect(function() setBoatMode(false) end)
-    tabBoat.Activated:Connect(function() setBoatMode(true) end)
+    _G.AP_SetGameMode = setGameMode
+    for m, b in pairs(tabBtns) do b.Activated:Connect(function() setGameMode(m) end) end
 
     -- search
     searchBox = new("TextBox", {
@@ -1999,7 +2036,7 @@ local function buildUI()
         notify("Info", "Loop stopped", 2)
     end)
     small("Add Song", 3, function()
-        _G.AP_ADD_MODE = boatMode and "boat" or "piano"
+        _G.AP_ADD_MODE = gameMode
         local ok, err = pcall(function()
             loadstring(game:HttpGet(REPO_BASE .. "add_song.lua", true))()
         end)
@@ -2064,7 +2101,7 @@ local function buildUI()
                 input[#input + 1] = { name = s.name, bpm = s.bpm, cats = s.cat, text = text }
             end
         end
-        local script, count, skipped = PackLib.buildPack(input, boatMode and "boat" or "piano")
+        local script, count, skipped = PackLib.buildPack(input, gameMode)
         if not script or count == 0 then
             notify("Error", "Nothing could be packed", 3)
             return
@@ -2136,8 +2173,8 @@ local function buildUI()
         if not parsed then notify("Error", "Invalid pack: " .. tostring(perr), 4) return end
         local added, ierr = PackLib.install(parsed) -- thư mục theo loại gói (piano / Build a Boat)
         if not added then notify("Error", tostring(ierr), 4) return end
-        if (parsed.mode == "boat") ~= boatMode then
-            _G.AP_SetBoatMode(parsed.mode == "boat") -- chuyển sang tab của gói vừa nhập
+        if parsed.mode ~= gameMode then
+            _G.AP_SetGameMode(parsed.mode) -- chuyển sang tab của gói vừa nhập
         else
             rebuildAll()
         end

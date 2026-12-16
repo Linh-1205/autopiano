@@ -5,9 +5,10 @@
      Mục lưu trong _categories.txt (dòng "name|cat1,cat2") và header --CAT: trong file. ]]
 
 -- Mở từ tab nào của auto.lua: "piano" (mặc định) hoặc "boat" (Build a Boat, thư mục riêng, chỉ 25 phím q..n)
-local MODE = (_G.AP_ADD_MODE == "boat") and "boat" or "piano"
+local MODE = (_G.AP_ADD_MODE == "boat" or _G.AP_ADD_MODE == "sky") and _G.AP_ADD_MODE or "piano"
 _G.AP_ADD_MODE = nil
-local DIR = (MODE == "boat") and "AUTOPIANO_BOAT_SONGS" or "AUTOPIANO_CUSTOM_SONGS"
+local DIR = ({ boat = "AUTOPIANO_BOAT_SONGS", sky = "AUTOPIANO_SKY_SONGS" })[MODE] or "AUTOPIANO_CUSTOM_SONGS"
+local MODE_NAME = ({ boat = "Build a Boat", sky = "Sky" })[MODE] or "Piano"
 local CoreGui = game:GetService("CoreGui")
 local Players = game:GetService("Players")
 
@@ -49,19 +50,24 @@ local function cleanSongName(name)
     return trim(s)
 end
 
--- Build a Boat: sheet chỉ gồm keypress("<q..n>", x, bpm), rest(n, bpm), finishedSong() (không chữ hoa / ký tự đặc biệt / giữ phím / lực / pedal)
+-- Build a Boat / Sky: sheet chỉ gồm keypress("<phím cho phép>", x, bpm), rest(n, bpm), finishedSong() (không giữ phím / lực / pedal)
+local ALLOWED = {
+    boat = { pat = "^[qwertyuiopasdfghjklzxcvbn]+$", msg = "Build a Boat only uses the keys q w e r t y u i o p a s d f g h j k l z x c v b n" },
+    sky = { pat = "^[yuiophjkl;nm,%./]+$", msg = "Sky only uses the keys y u i o p h j k l ; n m , . /" },
+}
 local function boatCheck(script)
+    local allow = ALLOWED[MODE]
     for raw in tostring(script):gmatch("[^\r\n]+") do
         local line = trim(raw)
         if line ~= "" and line:sub(1, 2) ~= "--" and line ~= "finishedSong()" then
             local keys = line:match('^keypress%("([^"]*)",%s*x,%s*bpm%)$')
             local rest = line:match("^rest%(([%d%.]+),%s*bpm%)$")
             if keys then
-                if not keys:match("^[qwertyuiopasdfghjklzxcvbn]+$") then
-                    return false, "Build a Boat only uses the keys q w e r t y u i o p a s d f g h j k l z x c v b n"
+                if not keys:match(allow.pat) then
+                    return false, allow.msg
                 end
             elseif not rest then
-                return false, "Build a Boat sheets only support plain taps and rests: " .. line:sub(1, 40)
+                return false, MODE_NAME .. " sheets only support plain taps and rests: " .. line:sub(1, 40)
             end
         end
     end
@@ -121,7 +127,7 @@ corner(veil, 18)
 
 new("TextLabel", {
     BackgroundTransparency = 1, Position = UDim2.new(0, 16, 0, 6), Size = UDim2.new(1, -96, 0, 30),
-    Text = (MODE == "boat") and 'Add <font color="rgb(201,112,141)"><i>Boat Song</i></font>' or 'Add <font color="rgb(201,112,141)"><i>Song</i></font>', RichText = true,
+    Text = (MODE == "boat") and 'Add <font color="rgb(201,112,141)"><i>Boat Song</i></font>' or (MODE == "sky") and 'Add <font color="rgb(201,112,141)"><i>Sky Song</i></font>' or 'Add <font color="rgb(201,112,141)"><i>Song</i></font>', RichText = true,
     Font = Enum.Font.Garamond, TextSize = 28, TextColor3 = C.text,
     TextXAlignment = Enum.TextXAlignment.Left,
 }, main)
@@ -270,7 +276,7 @@ saveBtn.Activated:Connect(function()
     local script = scriptBox.Text
     if name == "" then notify("Error", "Enter a song name") return end
     if #script <= 10 then notify("Error", "Paste the sheet script first") return end
-    if MODE == "boat" then
+    if MODE ~= "piano" then
         local okb, why = boatCheck(script)
         if not okb then notify("Error", why) return end
     end
@@ -379,8 +385,8 @@ local function parsedPack()
     local list, err = PackLib.parsePack(packBox.Text)
     if not list then notify("Error", "Invalid pack: " .. tostring(err)) return nil end
     if list.mode ~= MODE then
-        notify("Error", (list.mode == "boat") and "This is a Build a Boat pack: open Add Song from the Build a Boat tab"
-            or "This is a normal piano pack: open Add Song from the Piano tab")
+        notify("Error", (list.mode == "piano") and "This is a normal piano pack: open Add Song from the Piano tab"
+            or ("This is a " .. ({ boat = "Build a Boat", sky = "Sky" })[list.mode] .. " pack: open Add Song from the " .. ({ boat = "Build a Boat", sky = "Sky" })[list.mode] .. " tab"))
         return nil
     end
     return list
@@ -393,8 +399,8 @@ packBox:GetPropertyChangedSignal("Text"):Connect(function()
     end
     local list, err = PackLib.parsePack(packBox.Text)
     if list and list.mode ~= MODE then
-        packInfo.Text, packInfo.TextColor3 = (list.mode == "boat") and "Build a Boat pack: use Add Song on the Build a Boat tab"
-            or "Piano pack: use Add Song on the Piano tab", C.muted
+        local nm = ({ boat = "Build a Boat", sky = "Sky" })[list.mode] or "Piano"
+        packInfo.Text, packInfo.TextColor3 = nm .. " pack: use Add Song on the " .. nm .. " tab", C.muted
     elseif list then
         packInfo.Text, packInfo.TextColor3 = #list .. " song(s) detected", C.accent
     else
@@ -577,7 +583,7 @@ eAdd.Activated:Connect(function()
     local script = e.text
     if name == "" then notify("Error", "Enter a song name") return end
     if #script <= 10 then notify("Error", "The sheet is empty") return end
-    if MODE == "boat" then
+    if MODE ~= "piano" then
         local okb, why = boatCheck(script)
         if not okb then notify("Error", why) return end
     end
