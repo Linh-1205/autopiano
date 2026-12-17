@@ -836,7 +836,7 @@ _G.__AP_PACK_SRC = [=[
      nên gói bị sửa tay cũng không thể chèn thêm lệnh nào vào file bài hát.
 
      Có 3 loại gói: "ML1" = piano thường (61 phím), "MB1" = Build a Boat (25 phím chữ thường q..n),
-     "MS1" = Sky (15 phím y u i o p h j k l ; n m , . /). Boat và Sky chỉ có bấm + nghỉ, không giữ/lực/pedal.
+     "MS1" = Sky (15 phím y u i o p h j k l ; n m , . /). Boat và Sky chỉ có bấm, giữ nốt và nghỉ (không có lực/pedal).
      Mỗi loại lưu ở thư mục riêng nên bài Boat / Sky không bao giờ lẫn với bài piano thường.
 
      API: encodeSheet, buildPack, parsePack, install, run ]]
@@ -949,9 +949,8 @@ function M.encodeSheet(text, mode)
                 if not sheetKeyOk(mode, keys) then return nil, boat and (TITLES[mode] .. "mode: key not allowed") or "bad keys" end
                 ops[#ops + 1] = "k" .. (mode == "sky" and skyToPack(keys) or keys)
             elseif k2 then
-                if boat then return nil, "held notes are not supported in " .. TITLES[mode] .. "mode" end
-                if not keyOk(mode, k2) or not num(beats) then return nil, "bad keypress" end
-                ops[#ops + 1] = "h" .. k2 .. "," .. beats
+                if not sheetKeyOk(mode, k2) or not num(beats) then return nil, "bad keypress" end
+                ops[#ops + 1] = "h" .. (mode == "sky" and skyToPack(k2) or k2) .. "," .. beats
             elseif r then
                 if not num(r) then return nil, "bad rest" end
                 ops[#ops + 1] = "r" .. r
@@ -985,10 +984,12 @@ local function decodeBody(body, mode)
             local real = (mode == "sky") and skyFromPack(arg) or arg
             if not real then return nil, "bad data" end
             lines[#lines + 1] = 'keypress("' .. real .. '", x, bpm)'
-        elseif t == "h" and not boat then
+        elseif t == "h" then
             local keys, beats = arg:match("^([^,]+),([%d%.]+)$")
             if not keys or not keyOk(mode, keys) or not num(beats) then return nil, "bad data" end
-            lines[#lines + 1] = 'keypress("' .. keys .. '", ' .. beats .. ", bpm)"
+            local real = (mode == "sky") and skyFromPack(keys) or keys
+            if not real then return nil, "bad data" end
+            lines[#lines + 1] = 'keypress("' .. real .. '", ' .. beats .. ", bpm)"
         elseif t == "r" then
             if not num(arg) then return nil, "bad data" end
             lines[#lines + 1] = "rest(" .. arg .. ", bpm)"

@@ -50,7 +50,7 @@ local function cleanSongName(name)
     return trim(s)
 end
 
--- Build a Boat / Sky: sheet chỉ gồm keypress("<phím cho phép>", x, bpm), rest(n, bpm), finishedSong() (không giữ phím / lực / pedal)
+-- Build a Boat / Sky: sheet chỉ gồm keypress("<phím cho phép>", x, bpm), rest(n, bpm), finishedSong() (giữ nốt theo độ dài được; không có lực / pedal)
 local ALLOWED = {
     boat = { pat = "^[qwertyuiopasdfghjklzxcvbn]+$", msg = "Build a Boat only uses the keys q w e r t y u i o p a s d f g h j k l z x c v b n" },
     sky = { pat = "^[yuiophjkl;nm,%./]+$", msg = "Sky only uses the keys y u i o p h j k l ; n m , . /" },
@@ -61,13 +61,15 @@ local function boatCheck(script)
         local line = trim(raw)
         if line ~= "" and line:sub(1, 2) ~= "--" and line ~= "finishedSong()" then
             local keys = line:match('^keypress%("([^"]*)",%s*x,%s*bpm%)$')
+            local hkeys = line:match('^keypress%("([^"]*)",%s*[%d%.]+,%s*bpm%)$') -- giữ nốt theo độ dài MIDI
             local rest = line:match("^rest%(([%d%.]+),%s*bpm%)$")
+            keys = keys or hkeys
             if keys then
                 if not keys:match(allow.pat) then
                     return false, allow.msg
                 end
             elseif not rest then
-                return false, MODE_NAME .. " sheets only support plain taps and rests: " .. line:sub(1, 40)
+                return false, MODE_NAME .. " sheets only support taps, held notes and rests: " .. line:sub(1, 40)
             end
         end
     end
